@@ -623,9 +623,12 @@ class VideoParserPlugin(Star):
             text_only_forward = [
                 m for m in processed_metadata_list
                 if m.get("_card_sent_separately")
-                and not m.get("video_urls")
-                and not m.get("image_urls")
                 and not m.get("error")
+                and (
+                    # [local patch] zhihu forward-all: 知乎正文通常很长，带图/带视频也把全文和媒体一起发聊天记录
+                    m.get("platform") == "zhihu"
+                    or (not m.get("video_urls") and not m.get("image_urls"))
+                )
             ]
             for m in text_only_forward:
                 m["_card_include_text"] = False
