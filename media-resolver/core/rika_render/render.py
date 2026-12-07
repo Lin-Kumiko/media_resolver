@@ -287,6 +287,7 @@ PLATFORM_COLORS = {
     "nga": "#66C0F4",
     "youtube": "#FF4E45",
     "tiktok": "#2EF2EE",
+    "zhihu": "#1772F6",  # [local patch] zhihu
     "website": "#8B7CF6",
     "default": "#8B7CF6",
 }

@@ -10,6 +10,7 @@ from .toutiao import ToutiaoParser
 from .xiaoheihe import XiaoheiheParser
 from .twitter import TwitterParser
 from .pixiv import PixivParser
+from .zhihu import ZhihuParser  # [local patch] zhihu
 from .base import BaseVideoParser
 
 __all__ = [
@@ -24,6 +25,7 @@ __all__ = [
     'XiaoheiheParser',
     'TwitterParser',
     'PixivParser',
+    'ZhihuParser',
     'BaseVideoParser'
 ]
 

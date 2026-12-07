@@ -21,6 +21,7 @@ from .parser.platform import (
     XiaoheiheParser,
     TwitterParser,
     PixivParser,
+    ZhihuParser,  # [local patch] zhihu
 )
 from .translation.provider_defs import (
     LLM_PROVIDER_DEFAULTS,
@@ -51,6 +52,7 @@ PARSER_OUTPUT_KEYS = (
     "xiaoheihe",
     "twitter",
     "pixiv",
+    "zhihu",  # [local patch] zhihu
 )
 
 OUTPUT_MODE_DISABLED = "关闭"
@@ -436,6 +438,13 @@ class XiaohongshuConfig:
     cookie: str = ""
 
 
+# [local patch] zhihu: 知乎必须登录；cookie_file 每次解析重新读取，换 Cookie 不用重启
+@dataclass
+class ZhihuConfig:
+    cookie: str = ""
+    cookie_file: str = ""
+
+
 @dataclass
 class MediaRelayConfig:
     enabled: bool = False
@@ -549,6 +558,7 @@ class ConfigManager:
         self._enable_xiaoheihe = self._parser_enabled("xiaoheihe")
         self._enable_twitter = self._parser_enabled("twitter")
         self._enable_pixiv = self._parser_enabled("pixiv")
+        self._enable_zhihu = self._parser_enabled("zhihu")  # [local patch] zhihu
 
         # --- message ---
         message_raw = self._as_dict(config.get("message"))
@@ -975,6 +985,11 @@ class ConfigManager:
         self.xiaohongshu = XiaohongshuConfig(
             cookie=str(xhs_raw.get("cookie", "") or "").strip(),
         )
+        zhihu_raw = self._as_dict(config.get("zhihu"))  # [local patch] zhihu
+        self.zhihu = ZhihuConfig(
+            cookie=str(zhihu_raw.get("cookie", "") or "").strip(),
+            cookie_file=str(zhihu_raw.get("cookie_file", "") or "").strip(),
+        )
 
         # --- proxy ---
         proxy_raw = self._as_dict(config.get("proxy"))
@@ -1131,6 +1146,14 @@ class ConfigManager:
                 PixivParser(
                     cookie=self.pixiv.cookie,
                     proxy=proxy_addr if self.proxy.pixiv_use_proxy else None,
+                )
+            )
+
+        if self._enable_zhihu:  # [local patch] zhihu
+            parsers.append(
+                ZhihuParser(
+                    cookie=self.zhihu.cookie,
+                    cookie_file=self.zhihu.cookie_file,
                 )
             )
 

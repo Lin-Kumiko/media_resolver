@@ -26,6 +26,7 @@ PLATFORM_DISPLAY_NAMES: Dict[str, str] = {
     "toutiao": "今日头条",
     "xianyu": "闲鱼",
     "xiaoheihe": "小黑盒",
+    "zhihu": "知乎",  # [local patch] zhihu
     "youtube": "YouTube",
 }
 
