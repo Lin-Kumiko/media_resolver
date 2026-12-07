@@ -618,6 +618,20 @@ class VideoParserPlugin(Star):
             if not processed_metadata_list:
                 return
 
+            # [local patch] text-only forward: 纯文字帖子（无图无视频、无报错）卡片发出后，
+            # 再把完整文字（标题/作者/正文等）以聊天记录（合并转发）的形式发出。
+            text_only_forward = [
+                m for m in processed_metadata_list
+                if m.get("_card_sent_separately")
+                and not m.get("video_urls")
+                and not m.get("image_urls")
+                and not m.get("error")
+            ]
+            for m in text_only_forward:
+                m["_card_include_text"] = False
+                m["_card_drop_text"] = False
+            force_forward_text = bool(text_only_forward) and len(text_only_forward) == len(processed_metadata_list)
+
             build_result = build_all_nodes(
                 processed_metadata_list,
                 cfg.download.large_video_threshold_mb,
@@ -627,6 +641,18 @@ class VideoParserPlugin(Star):
             )
 
             if not build_result.all_link_nodes:
+                # [local patch] text-only card: 纯文字帖子（无图无视频）的正文已经画在卡片里发出，
+                # 不再补发“没有可发送的内容”；真正下载失败或报错时照旧提示。
+                if all(
+                    m.get("_card_sent_separately")
+                    and not m.get("video_urls")
+                    and not m.get("image_urls")
+                    and not m.get("error")
+                    for m in processed_metadata_list
+                ):
+                    if cfg.admin.debug_mode:
+                        self.logger.debug("纯文字内容已随卡片发出，不再补发提示")
+                    return
                 await event.send(
                     event.plain_result(
                         "解析完成，但没有可发送的内容，可能是下载失败或媒体不可访问。"
@@ -648,6 +674,7 @@ class VideoParserPlugin(Star):
             should_aggregate_nodes = cfg.message.aggregation.should_aggregate_nodes(
                 **node_counts
             )
+            should_aggregate_nodes = should_aggregate_nodes or force_forward_text  # [local patch] text-only forward
 
             if cfg.admin.debug_mode:
                 self.logger.debug(
