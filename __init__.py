@@ -13,7 +13,7 @@ from nonebot.adapters.onebot.v11 import Bot, MessageEvent
 from nonebot.plugin import PluginMetadata
 from pydantic import BaseModel
 
-from . import astrbot_shim
+from . import astrbot_shim, registry  # [local patch] media registry
 
 
 class Config(BaseModel):
@@ -37,11 +37,12 @@ VideoParserPlugin = importlib.import_module(".media-resolver.main", __name__).Vi
 driver = get_driver()
 _plugin = None
 _tasks: set[asyncio.Task] = set()
+_prune_task: asyncio.Task | None = None  # [local patch] media registry
 
 
 @driver.on_startup
 async def _start() -> None:
-    global _plugin
+    global _plugin, _prune_task
     # 初始化失败只停用解析，不影响 NoneBot 其他插件（GsCore 等）
     try:
         _plugin = VideoParserPlugin(
@@ -49,19 +50,31 @@ async def _start() -> None:
         )
     except Exception:
         logger.exception("[media_parser] 初始化失败，视频解析已停用")
+    # [local patch] media registry: 登记解析结果与媒体文件，供桥接按需查看（失败只记日志）
+    if _plugin is not None:
+        try:
+            if registry.install(_plugin, astrbot_shim):
+                _prune_task = asyncio.create_task(registry.prune_loop())
+        except Exception:
+            logger.exception("[media_parser] 登记表启用失败，已忽略")
 
 
 @driver.on_shutdown
 async def _stop() -> None:
+    if _prune_task is not None:  # [local patch] media registry
+        _prune_task.cancel()
     if _plugin is not None:
         await _plugin.terminate()
 
 
 async def _parse(bot: Bot, event: MessageEvent) -> None:
+    token = registry.begin(event)  # [local patch] media registry
     try:
         await _plugin.auto_parse(astrbot_shim.AstrMessageEvent(bot, event))
     except Exception:
         logger.exception("[media_parser] 处理消息失败")
+    finally:
+        registry.end(token)
 
 
 matcher = on_message(priority=10, block=False)
