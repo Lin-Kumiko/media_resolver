@@ -30,6 +30,19 @@ def _resolve_output_flag(metadata: Dict[str, Any], key: str, default: bool) -> b
     return bool(value)
 
 
+# [local patch] oversize notice: 视频超过管理员设定的大小上限时，统一只提示这一句
+OVERSIZE_NOTICE = "视频超过管理员设定的解析上限"
+
+
+def _has_oversize_video(metadata: Dict[str, Any]) -> bool:
+    if metadata.get("exceeds_max_size"):
+        return True
+    return any(
+        reason and "超过限制" in str(reason)
+        for reason in (metadata.get("video_skip_reasons") or [])
+    )
+
+
 def _append_media_skip_summary(text_parts: List[str], metadata: Dict[str, Any]) -> None:
     """将媒体跳过统计和逐项原因追加到文本节点。"""
     video_reasons = metadata.get("video_skip_reasons", []) or []
@@ -58,6 +71,8 @@ def _append_media_skip_summary(text_parts: List[str], metadata: Dict[str, Any]) 
         text_parts.append(f"媒体跳过：{', '.join(summary_parts)}")
 
     for idx, reason in skipped_videos[:5]:
+        if "超过限制" in str(reason):  # [local patch] oversize notice
+            reason = OVERSIZE_NOTICE
         text_parts.append(f"  视频[{idx}]：{reason}")
     for idx, reason in skipped_images[:5]:
         text_parts.append(f"  图片[{idx}]：{reason}")
@@ -201,17 +216,8 @@ def build_text_node(
         else:
             text_parts.append("解析失败：直链内未找到有效媒体")
 
-    if metadata.get("exceeds_max_size"):
-        actual_video_size = metadata.get("max_video_size_mb")
-        if actual_video_size is not None:
-            if max_video_size_mb > 0:
-                text_parts.append(
-                    f"解析失败：视频大小超过管理员设定的限制（{actual_video_size:.1f}MB > {max_video_size_mb:.1f}MB）"
-                )
-            else:
-                text_parts.append(
-                    f"解析失败：视频大小超过限制（{actual_video_size:.1f}MB）"
-                )
+    if metadata.get("exceeds_max_size"):  # [local patch] oversize notice
+        text_parts.append(OVERSIZE_NOTICE)
 
     _append_media_skip_summary(text_parts, metadata)
 
@@ -516,6 +522,8 @@ def _build_node_parts_for_link(
         drop_text = metadata.get("_card_drop_text", False)
         if not include_text and not drop_text:
             nodes.extend(text_nodes)
+        elif _has_oversize_video(metadata):  # [local patch] oversize notice
+            nodes.append(Plain(OVERSIZE_NOTICE))
         elif drop_text and (
             text_metadata_field_enabled(metadata, "original_link")
             and metadata.get("url")
