@@ -497,6 +497,7 @@ class VideoParserPlugin(Star):
         card_files: list = []
         # [local patch] 卡片未及时回执时在后台继续发送，清理文件前等待其结束
         pending_card_sends: list = []
+        multi_forward_maybe_sending = False  # [local patch] multi-link forward
 
         try:
             should_process_rich_media = any(
@@ -605,15 +606,32 @@ class VideoParserPlugin(Star):
             # --- 卡片渲染 -------------------------------------------------
 
             await self._render_cards(processed_metadata_list)
-            card_files = await self.message_sender.send_rendered_cards(
-                event,
-                processed_metadata_list,
-                pending_sends=pending_card_sends,
-            )
+            # [local patch] multi-link forward: 一条消息有 ≥2 个可解析链接时不单独发卡片，
+            # 卡片连同文字/图片/视频全部按链接顺序放进同一条聊天记录，避免刷屏
+            multi_link_forward = len(processed_metadata_list) >= 2
+            if multi_link_forward:
+                import os as _os
+                card_files = []
+                for m in processed_metadata_list:
+                    card_path = str(m.get("_card_file_path") or "").strip()
+                    if card_path and _os.path.isfile(card_path):
+                        card_files.append(card_path)
+                        m["_card_sent_separately"] = True
+                        m["_card_in_forward"] = card_path
+            else:
+                card_files = await self.message_sender.send_rendered_cards(
+                    event,
+                    processed_metadata_list,
+                    pending_sends=pending_card_sends,
+                )
             # [local patch] bili live card: 只发卡片的结果（直播间）卡片送出后不再发文字或媒体
             processed_metadata_list = [
                 m for m in processed_metadata_list
-                if not (m.get("_card_only") and m.get("_card_sent_separately"))
+                if not (
+                    m.get("_card_only")
+                    and m.get("_card_sent_separately")
+                    and not m.get("_card_in_forward")  # [local patch] multi-link forward
+                )
             ]
             if not processed_metadata_list:
                 return
@@ -624,6 +642,7 @@ class VideoParserPlugin(Star):
                 m for m in processed_metadata_list
                 if m.get("_card_sent_separately")
                 and not m.get("error")
+                and not m.get("_card_only")  # [local patch] multi-link forward: 直播间只要卡片
                 and (
                     # [local patch] zhihu forward-all: 知乎正文通常很长，带图/带视频也把全文和媒体一起发聊天记录
                     m.get("platform") == "zhihu"
@@ -642,6 +661,59 @@ class VideoParserPlugin(Star):
                 True,
                 True,
             )
+
+            if multi_link_forward:  # [local patch] multi-link forward
+                from astrbot.api.message_components import Image as _CardImage, Plain as _Plain
+                by_index = {
+                    meta["metadata_index"]: meta for meta in build_result.link_metadata
+                }
+                merged_link_metadata = []
+                for idx, m in enumerate(processed_metadata_list):
+                    meta = by_index.get(idx)
+                    card_path = m.get("_card_in_forward")
+                    # 直播间有卡片时只放卡片；卡片渲染失败则保留它的文字
+                    if meta is None or (m.get("_card_only") and card_path):
+                        nodes = []
+                        if (
+                            meta is None
+                            and not m.get("_card_only")
+                            and not m.get("error")
+                            and (m.get("video_urls") or m.get("image_urls"))
+                        ):
+                            nodes = [_Plain("媒体下载失败或不可访问")]
+                        if not nodes and not card_path:
+                            continue
+                        meta = {
+                            "metadata_index": idx,
+                            "link_nodes": nodes,
+                            "is_large_media": False,
+                            "is_normal": True,
+                            "video_files": [],
+                            "temp_files": [],
+                            "metadata_text_node": None,
+                        }
+                    if meta.get("is_large_media"):
+                        # 超过大视频阈值（上游认定不适合放进聊天记录）的视频换成一句说明
+                        size_mb = m.get("max_video_size_mb")
+                        size_text = f"约 {size_mb:.0f} MB" if isinstance(size_mb, (int, float)) else "文件过大"
+                        source = str(m.get("url") or m.get("source_url") or "").strip()
+                        replaced, notice_added = [], False
+                        for node in meta["link_nodes"]:
+                            if type(node).__name__ != "Video":
+                                replaced.append(node)
+                            elif not notice_added:
+                                notice_added = True
+                                replaced.append(_Plain(f"视频较大（{size_text}），请打开原始链接观看" + (f"：{source}" if source else "")))
+                        meta["link_nodes"] = replaced
+                    if card_path:
+                        meta["card_node"] = _CardImage.fromFileSystem(card_path)
+                    meta["is_large_media"] = False
+                    meta["is_normal"] = True
+                    merged_link_metadata.append(meta)
+                build_result = build_result._replace(
+                    all_link_nodes=[meta["link_nodes"] for meta in merged_link_metadata],
+                    link_metadata=merged_link_metadata,
+                )
 
             if not build_result.all_link_nodes:
                 # [local patch] text-only card: 纯文字帖子（无图无视频）的正文已经画在卡片里发出，
@@ -678,6 +750,7 @@ class VideoParserPlugin(Star):
                 **node_counts
             )
             should_aggregate_nodes = should_aggregate_nodes or force_forward_text  # [local patch] text-only forward
+            should_aggregate_nodes = should_aggregate_nodes or multi_link_forward  # [local patch] multi-link forward
 
             if cfg.admin.debug_mode:
                 self.logger.debug(
@@ -689,13 +762,49 @@ class VideoParserPlugin(Star):
                 )
 
             if should_aggregate_nodes:
-                await self.message_sender.send_aggregated_results(
-                    event,
-                    build_result.link_metadata,
-                    sender_name,
-                    sender_id,
-                    cfg.download.large_video_threshold_mb,
-                )
+                try:
+                    await self.message_sender.send_aggregated_results(
+                        event,
+                        build_result.link_metadata,
+                        sender_name,
+                        sender_id,
+                        cfg.download.large_video_threshold_mb,
+                    )
+                except MessageDeliveryError as exc:  # [local patch] multi-link forward
+                    if not multi_link_forward:
+                        raise
+                    _chain, _cause = [], exc
+                    while _cause is not None and len(_chain) < 6:
+                        _chain.append(f"{type(_cause).__name__}: {_cause}")
+                        _cause = _cause.__cause__ or _cause.__context__
+                    if any(s.split(":", 1)[0] in ("NetworkError", "TimeoutError") for s in _chain):
+                        # 上传超时：聊天记录可能仍在发送，不重发、不报失败，缓存文件延后清理
+                        multi_forward_maybe_sending = True
+                        self.logger.warning(f"多链接聊天记录发送超时，可能仍在上传，不重发: {exc}")
+                    else:
+                        from astrbot.api.message_components import Plain as _Plain
+                        self.logger.warning(f"多链接聊天记录发送失败，去掉图片和视频后重发一次: {exc}")
+                        stripped = []
+                        for meta in build_result.link_metadata:
+                            nodes = [
+                                n for n in meta["link_nodes"]
+                                if type(n).__name__ not in ("Image", "Video")
+                            ]
+                            had_media = len(nodes) != len(meta["link_nodes"]) or meta.get("card_node") is not None
+                            # 卡片也可能是被拒的那张图：重发时卡片一起去掉，文字原本画在卡片里的补回文字
+                            if meta.get("card_node") is not None and not any(type(n).__name__ == "Plain" for n in nodes):
+                                if meta.get("metadata_text_node") is not None:
+                                    nodes.insert(0, meta["metadata_text_node"])
+                            if had_media:
+                                nodes.append(_Plain("（图片/视频没能发出：可能未通过QQ审核，或文件过大）"))
+                            stripped.append({**meta, "link_nodes": nodes, "card_node": None})
+                        await self.message_sender.send_aggregated_results(
+                            event,
+                            stripped,
+                            sender_name,
+                            sender_id,
+                            cfg.download.large_video_threshold_mb,
+                        )
             else:
                 await self.message_sender.send_individual_results(
                     event,
@@ -780,7 +889,9 @@ class VideoParserPlugin(Star):
                     card_files,
                 )
                 if all_files:
-                    if relay_registered and not zip_requested:
+                    if multi_forward_maybe_sending:  # [local patch] multi-link forward
+                        self._schedule_delayed_cleanup(all_files, 600)
+                    elif relay_registered and not zip_requested:
                         delay = cfg.relay.file_token_ttl
                         self._schedule_delayed_cleanup(all_files, delay)
                     else:

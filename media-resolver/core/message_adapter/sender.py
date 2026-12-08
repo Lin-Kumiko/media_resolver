@@ -216,6 +216,11 @@ class MessageSender:
         if normal_link_nodes:
             flat_nodes = []
             for link_idx, link_nodes in enumerate(normal_link_nodes):
+                card_node = normal_metadata[link_idx].get("card_node")  # [local patch] multi-link forward
+                if card_node is not None:
+                    flat_nodes.append(
+                        Node(name=sender_name, uin=sender_id, content=[card_node])
+                    )
                 if is_pure_image_gallery(link_nodes):
                     texts = [node for node in link_nodes if isinstance(node, Plain)]
                     images = [node for node in link_nodes if isinstance(node, Image)]

@@ -54,6 +54,12 @@ class LinkRouter:
                     continue
                 position = text.find(link)
                 if position == -1:
+                    # [local patch] multi-link forward: 规范化后的链接（如 B 站 BV 号补全成标准链接）
+                    # 按其 ID 在原文里的位置排序，聊天记录里的顺序才和消息一致
+                    token = link.split("?", 1)[0].rstrip("/").rsplit("/", 1)[-1]
+                    if len(token) >= 6:
+                        position = text.lower().find(token.lower())
+                if position == -1:
                     # 平台解析器可能把移动端或分享链接规范化为标准链接。
                     # 这类链接无法再从原文精确定位，但不能因此丢失。
                     position = len(text) + normalized_link_order
