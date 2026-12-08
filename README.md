@@ -36,7 +36,7 @@ media-resolver/              原插件代码（含本地改动）
 - **抖音**：详情接口改用开放平台路径 + 浏览器指纹（修复“无法获取视频信息”）。
 - **小红书**：登录 Cookie 配置与失效回退；页面改版适配（`__INITIAL_STATE__` 中的 Map/Set、`user/profile` 链接、`EF4~EF7` 视频流选 H.264）；图集去水印地址；视频短边限制 720。
 - **X/Twitter**：修复 `avatar_url` 未定义。
-- **B站**：`bili2233.cn` 短链；**直播间卡片**（WBI 签名 `getInfoByRoom`，失败回退免签名接口）。
+- **B站**：`bili2233.cn` 短链；mp4 下载带上 `backup_url` 备用地址，PCDN 边缘节点（非 443 端口、mcdn/mountaintoys 等）排最后，主地址中途断开时自动换下一个；**直播间卡片**（WBI 签名 `getInfoByRoom`，失败回退免签名接口）。
 - **抖音直播间卡片**：`webcast.amemv.com`、`live.douyin.com`、`douyin.com/live` 链接，flv 流截取实时画面。
 - **Pixiv**：Cookie 失效（401/403）自动改免登录；动图 ugoira 下载帧包后用 ffmpeg 合成 mp4（`ugoira:` 伪链接，`core/downloader/handler/ugoira.py`）；小说链接；简介、统计、发布时间；R-18/R-18G 只发基础文字（不发卡片和图片）。
 - **发送**：合并转发节点使用发链接者的昵称/头像；不透明 WebP 转 JPG；卡片最多等 3 秒回执后先发媒体；`retcode=1200` 超时视为已送达；QQ 不给回执（内容被拦截）时提示“图片未通过QQ审核”。

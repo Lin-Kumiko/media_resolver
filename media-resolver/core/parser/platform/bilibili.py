@@ -1881,6 +1881,29 @@ class BilibiliParser(BaseVideoParser):
                 pass
         return None
 
+    # [local patch] bili backup url: durl 的主地址 + backup_url 备用地址一起交给下载器，PCDN 边缘节点排最后
+    @staticmethod
+    def _is_pcdn_url(url: str) -> bool:
+        try:
+            netloc = urlparse(url).netloc.lower()
+        except ValueError:
+            return False
+        host, _, port = netloc.partition(":")
+        if port and port != "443":
+            return True
+        return any(k in host for k in ("mcdn", "pcdn", "szbdyd", "mountaintoys"))
+
+    @classmethod
+    def _durl_candidates(cls, durl_item: Dict[str, Any]) -> List[str]:
+        if not isinstance(durl_item, dict):
+            return []
+        urls: List[str] = []
+        backups = durl_item.get("backup_url") or durl_item.get("backupUrl") or []
+        for url in [durl_item.get("url")] + list(backups if isinstance(backups, list) else []):
+            if isinstance(url, str) and url and url not in urls:
+                urls.append(url)
+        return sorted(urls, key=cls._is_pcdn_url)
+
     def pick_best_video(self, dash_obj: Dict[str, Any]):
         """选择最佳视频流
 
@@ -2284,7 +2307,7 @@ class BilibiliParser(BaseVideoParser):
             )
         merged_payload = self._unwrap_playurl_data(merged_try)
         if merged_payload.get("durl"):
-            return merged_payload["durl"][0].get("url")
+            return self._durl_candidates(merged_payload["durl"][0])  # [local patch] bili backup url
         if bvid:
             dash_try = await self.ugc_playurl(
                 bvid=bvid,
@@ -3079,7 +3102,7 @@ class BilibiliParser(BaseVideoParser):
             )
             merged_payload = self._unwrap_playurl_data(merged_try)
             if merged_payload.get("durl"):
-                direct_url = merged_payload["durl"][0].get("url")
+                direct_url = self._durl_candidates(merged_payload["durl"][0])  # [local patch] bili backup url
             else:
                 dash_try = await self.pgc_playurl_v2(
                     ep_id,
@@ -3152,7 +3175,9 @@ class BilibiliParser(BaseVideoParser):
             "avatar_url": info.get("avatar_url", ""),
             "stats_line": info.get("stats_line", ""),
             "video_cover_urls": [cover_urls] if cover_urls else [],
-            "video_urls": self._add_range_prefix_to_video_urls([[direct_url]]),
+            "video_urls": self._add_range_prefix_to_video_urls(
+                [direct_url if isinstance(direct_url, list) else [direct_url]]  # [local patch] bili backup url
+            ),
             "image_urls": [],
             "image_headers": image_headers,
             "video_headers": video_headers,
