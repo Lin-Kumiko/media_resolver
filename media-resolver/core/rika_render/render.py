@@ -8,7 +8,7 @@
 - 圆形作者头像、昵称与签名
 - 正文简介、毛玻璃数据统计徽章（时长 / 点赞 / 投币 / 收藏 / 播放等）
 - 图集网格（超过 6 张显示 +N）、转发内容引用卡片
-- 底部链接与「鲸鱼娘解析」徽标水印
+- 底部链接与「小鲸鱼解析」徽标水印
 
 所有绘图操作均为 CPU 密集的同步任务，由调用方通过 asyncio.to_thread
 放到后台线程执行，避免阻塞 AstrBot 事件循环。
@@ -43,7 +43,7 @@ try:
 except AttributeError:  # Pillow < 9.1
     _LANCZOS = Image.LANCZOS  # type: ignore[attr-defined]
 
-WATERMARK_TAG = "鲸鱼娘解析"
+WATERMARK_TAG = "小鲸鱼解析"
 
 
 # ============================ 文本与统计处理 ============================
@@ -1554,7 +1554,7 @@ class ShareCardRenderer:
             )
             y += quote_h + 20
 
-        # ============ 页脚（链接 + 「鲸鱼娘解析」徽标水印） ============
+        # ============ 页脚（链接 + 「小鲸鱼解析」徽标水印） ============
         divider_layer = Image.new("RGBA", (inner_w, 1), (0, 0, 0, 0))
         ImageDraw.Draw(divider_layer).line(
             (0, 0, inner_w - 1, 0),
@@ -2084,7 +2084,7 @@ class ShareCardRenderer:
     def _footer_block(self, canvas, draw, theme: _Theme, accent: str, accent_rgb,
                       result: ParseResult, y: int, inner_w: int,
                       on_image: bool = False) -> None:
-        """页脚：分隔线 + 左链接 + 右「圆点 鲸鱼娘解析」水印。"""
+        """页脚：分隔线 + 左链接 + 右「圆点 小鲸鱼解析」水印。"""
         pad = _L.PAD
         divider_layer = Image.new("RGBA", (inner_w, 1), (0, 0, 0, 0))
         ImageDraw.Draw(divider_layer).line(
