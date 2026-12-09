@@ -99,8 +99,13 @@ def _as_download_path_task(
     urls: List[str],
     save_dir: Path,
     metadata: Dict[str, Any],
+    temp_tasks: Optional[List[PathTask]] = None,
 ) -> Optional[PathTask]:
-    """URL 下载：惰性 PathTask（复用 yaya 封面下载逻辑）。"""
+    """URL 下载：惰性 PathTask（复用 yaya 封面下载逻辑）。
+
+    [local patch] rika temp cleanup: 下载的头像/封面是渲染用的临时文件，
+    登记到 temp_tasks，由调用方在渲染结束后删除。
+    """
     candidates = [u for u in urls if isinstance(u, str) and u.strip()]
     if not candidates:
         return None
@@ -113,13 +118,17 @@ def _as_download_path_task(
         metadata=metadata,
         kind="avatar",
     )
-    return PathTask(task)
+    path_task = PathTask(task)
+    if temp_tasks is not None:
+        temp_tasks.append(path_task)
+    return path_task
 
 
 def build_parse_result(
     metadata: Dict[str, Any],
     *,
     save_dir: Optional[Path] = None,
+    temp_tasks: Optional[List[PathTask]] = None,
 ) -> ParseResult:
     """把 yaya 的 MediaMetadata 转为 rika 的 ParseResult。"""
     platform_name = str(metadata.get("platform") or "").strip().lower() or "website"
@@ -142,6 +151,7 @@ def build_parse_result(
                 _normalize_urls(metadata.get("avatar_url")),
                 save_path,
                 metadata,
+                temp_tasks,
             )
         author = Author(name=author_name, avatar=avatar_task)
 
@@ -168,6 +178,7 @@ def build_parse_result(
             _normalize_urls(metadata.get("video_cover_urls")),
             save_path,
             metadata,
+            temp_tasks,
         )
 
     duration_ms = metadata.get("timelength_ms")

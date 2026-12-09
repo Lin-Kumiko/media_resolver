@@ -19,6 +19,10 @@ from ..security import safe_request
 from ...constants import Config
 
 
+RANGE_CHUNK_RETRY_ROUNDS = 2  # [local patch] range chunk retry
+RANGE_CHUNK_RETRY_CONCURRENCY = 4
+
+
 def _is_retryable_exception(exc: BaseException) -> bool:
     """判断异常是否适合短暂重试。"""
     if isinstance(exc, asyncio.CancelledError):
@@ -318,6 +322,33 @@ async def range_download_file(
                 failed_chunks.append(chunk_idx)
         else:
             failed_chunks.append(None)
+
+    # [local patch] range chunk retry: PCDN/MCDN 节点常在高并发时掐断个别分片连接
+    # （ContentLengthError），只重下失败的分片并降低并发，而不是整段放弃。
+    retry_round = 0
+    while (
+        failed_chunks
+        and None not in failed_chunks
+        and retry_round < RANGE_CHUNK_RETRY_ROUNDS
+    ):
+        retry_round += 1
+        await asyncio.sleep(retry_round)
+        semaphore = asyncio.Semaphore(min(max_concurrent, RANGE_CHUNK_RETRY_CONCURRENCY))
+        logger.info(
+            f"Range分片重试第 {retry_round} 轮: {len(failed_chunks)}/{num_chunks} 个分片"
+        )
+        retry_tasks = [asyncio.create_task(download_chunk(i)) for i in failed_chunks]
+        try:
+            retry_results = await asyncio.gather(*retry_tasks)
+        except asyncio.CancelledError:
+            for task in retry_tasks:
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(*retry_tasks, return_exceptions=True)
+            cleanup_file(temp_path)
+            await active_budget.release(budget_reserved)
+            raise
+        failed_chunks = [idx for idx, ok in retry_results if not ok]
 
     if failed_chunks:
         logger.warning(

@@ -839,13 +839,17 @@ class VideoParserPlugin(Star):
             except Exception as notify_error:
                 self.logger.warning(f"发送归档超限提示失败: {notify_error}")
         except Exception as exc:
-            self.logger.exception(f"处理或发送解析结果失败: {exc}")
             # [local patch] qq review notice: QQ 收下消息却不给回执（内容被静默拦截），重试也没用
             _chain, _cause = [], exc
             while _cause is not None and len(_chain) < 5:
                 _chain.append(str(_cause))
                 _cause = _cause.__cause__ or _cause.__context__
             _blocked = any("no message receipt" in s for s in _chain)
+            if _blocked:
+                # [local patch] quiet review block: 已知原因，只记一行，不打堆栈、不再上抛
+                self.logger.warning(f"解析结果未通过QQ审核（无回执）: {exc}")
+            else:
+                self.logger.exception(f"处理或发送解析结果失败: {exc}")
             try:
                 await event.send(
                     event.plain_result(
@@ -855,7 +859,8 @@ class VideoParserPlugin(Star):
                 )
             except Exception as notify_error:
                 self.logger.warning(f"发送失败提示失败: {notify_error}")
-            raise
+            if not _blocked:
+                raise
         finally:
             cancelled_while_waiting = None
             if pending_card_sends:

@@ -27,12 +27,15 @@ async def render_card_rika(
     cache_key: Optional[str] = None,
 ) -> Optional[Path]:
     """用 rika 渲染器渲染卡片，成功返回 PNG 路径，失败返回 None。"""
+    temp_tasks: list = []  # [local patch] rika temp cleanup
     try:
         save_path = Path(save_dir)
         save_path.mkdir(parents=True, exist_ok=True)
 
         metadata["_render_save_dir"] = str(save_path)
-        result = build_parse_result(metadata, save_dir=save_path)
+        result = build_parse_result(
+            metadata, save_dir=save_path, temp_tasks=temp_tasks
+        )
         if not (result.title or result.text or result.author):
             return None
 
@@ -67,3 +70,28 @@ async def render_card_rika(
     except Exception as e:
         logger.warning(f"rika 卡片渲染失败: {metadata.get('url', '')}, 错误: {e}")
         return None
+    finally:
+        _discard_temp_downloads(temp_tasks)
+
+
+def _discard_temp_downloads(temp_tasks: list) -> None:
+    """[local patch] rika temp cleanup: 删除渲染用的头像/封面临时下载。
+
+    卡片已画好（或放弃渲染）后这些文件不再使用；仍在下载的直接取消
+    （下载协程写文件前没有 await，取消后不会再落盘）。
+    """
+    for path_task in temp_tasks:
+        task = getattr(path_task, "_task", None)
+        if task is None:
+            continue
+        if not task.done():
+            task.cancel()
+            continue
+        if task.cancelled():
+            continue
+        if task.exception() is not None:
+            continue
+        try:
+            Path(task.result()).unlink(missing_ok=True)
+        except Exception as e:
+            logger.debug(f"rika 临时文件删除失败: {e}")
