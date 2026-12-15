@@ -234,6 +234,25 @@ class XiaohongshuParser(BaseVideoParser):
         return urlunparse(new_parsed)
 
     @classmethod
+    def _is_profile_url(cls, url: str) -> bool:
+        """[local patch] xhs profile skip: 是否为用户主页（不含笔记 ID）。
+
+        短链落到登录/验证页时，目标地址在 redirectPath/originalUrl 参数里，一并检查。
+        """
+        try:
+            parsed = urlparse(str(url or ""))
+            targets = [parsed.path or ""]
+            for key, value in parse_qsl(parsed.query, keep_blank_values=True):
+                if key in {"redirectPath", "originalUrl"}:
+                    targets.append(urlparse(value).path or "")
+        except (TypeError, ValueError):
+            return False
+        return any(
+            re.fullmatch(r"/user/profile/[0-9a-zA-Z]+/?", path) is not None
+            for path in targets
+        )
+
+    @classmethod
     def _build_preferred_note_url(cls, url: str) -> str:
         """将移动详情页、主页内笔记页改写为桌面详情页，完整保留查询参数。"""
         try:
@@ -909,6 +928,11 @@ class XiaohongshuParser(BaseVideoParser):
                     f"[{self.name}] parse: 检测到直播域名链接，跳过解析 {url} -> {full_url}"
                 )
                 raise SkipParse("直播域名链接不解析")
+
+            # [local patch] xhs profile skip: 用户主页分享不是作品，静默跳过
+            if self._is_profile_url(full_url):
+                logger.debug(f"[{self.name}] parse: 用户主页链接，跳过解析 {url}")
+                raise SkipParse("小红书用户主页不解析")
 
             original_page_url = self._clean_share_url(full_url)
             preferred_page_url = self._build_preferred_note_url(original_page_url)
