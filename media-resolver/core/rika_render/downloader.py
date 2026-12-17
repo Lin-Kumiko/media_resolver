@@ -6,6 +6,8 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 from ..logger import logger
+from ..downloader.budget import DEFAULT_IMAGE_MAX_BYTES, MAX_IMAGE_PIXELS
+from ..downloader.security import create_public_only_connector, safe_request
 
 
 async def _download_one(url: str, cache_dir: Path, metadata: Dict[str, Any]) -> Optional[Path]:
@@ -42,30 +44,44 @@ async def _download_one(url: str, cache_dir: Path, metadata: Dict[str, Any]) -> 
 
     try:
         timeout = aiohttp.ClientTimeout(total=20, connect=8)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, headers=headers, proxy=proxy) as resp:
+        # [local patch] 卡片素材也走媒体下载的地址校验和资源上限。
+        connector = create_public_only_connector(trusted_proxy_urls=[proxy] if proxy else [])
+        async with aiohttp.ClientSession(timeout=timeout, connector=connector) as session:
+            async with await safe_request(session, "GET", url, headers=headers, proxy=proxy) as resp:
                 if resp.status != 200:
-                    logger.debug(f"rika 下载失败: HTTP {resp.status}: {url}")
+                    logger.debug(f"rika 下载失败: HTTP {resp.status}")
                     return None
-                raw = await resp.read()
+                if (resp.content_length or 0) > DEFAULT_IMAGE_MAX_BYTES:
+                    return None
+                raw = bytearray()
+                async for chunk in resp.content.iter_chunked(64 * 1024):
+                    if len(raw) + len(chunk) > DEFAULT_IMAGE_MAX_BYTES:
+                        return None
+                    raw.extend(chunk)
     except Exception as e:
-        logger.debug(f"rika 下载失败: {url}, 错误: {e}")
+        logger.debug(f"rika 下载失败: {type(e).__name__}")
         return None
 
     if not raw:
         return None
     try:
         with Image.open(BytesIO(raw)) as image:
+            if image.width * image.height > MAX_IMAGE_PIXELS:
+                return None
             image.verify()
     except Exception as e:
-        logger.debug(f"rika 响应非图片: {url}, {e}")
+        logger.debug(f"rika 响应非图片: {type(e).__name__}")
         return None
+    out = cache_dir / f"rika_{uuid.uuid4().hex}.jpg"
     try:
         cache_dir.mkdir(parents=True, exist_ok=True)
-        out = cache_dir / f"rika_{uuid.uuid4().hex}.jpg"
         out.write_bytes(raw)
         return out
     except Exception as e:
+        try:
+            out.unlink(missing_ok=True)
+        except OSError:
+            pass
         logger.debug(f"rika 保存失败: {e}")
         return None
 
@@ -78,11 +94,9 @@ async def download_first_to_cache(
     kind: str = "image",
 ) -> Path:
     """依次尝试下载，返回第一个成功的本地路径；全部失败抛异常。"""
-    from aiohttp import ClientError
-
     for url in urls:
         path = await _download_one(url, cache_dir, metadata)
         if path is not None:
-            logger.debug(f"rika {kind} 下载成功: {url}")
+            logger.debug(f"rika {kind} 下载成功")
             return path
-    raise RuntimeError(f"rika {kind} 下载失败: {urls[:2]}")
+    raise RuntimeError(f"rika {kind} 下载失败")

@@ -671,9 +671,16 @@ class DownloadManager:
                 }
             )
 
-        download_results = await self._download_local_items(
-            session=session, media_items=local_items, cache_dir=self.cache_dir
-        )
+        try:
+            download_results = await self._download_local_items(
+                session=session, media_items=local_items, cache_dir=self.cache_dir
+            )
+        except asyncio.CancelledError:
+            # [local patch] 同批次先下载完成的文件尚未写入 file_paths。
+            # gather 已等待所有子任务退出，只有此流程使用该 media_id。
+            if local_items and self.cache_dir:
+                cleanup_directory(os.path.join(self.cache_dir, media_id))
+            raise
 
         for result in download_results:
             kind = result.get("kind")

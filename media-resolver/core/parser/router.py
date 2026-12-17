@@ -30,7 +30,10 @@ class LinkRouter:
         normalized_link_order = 0
         for parser in self.parsers:
             try:
-                links = parser.extract_links(text)
+                # [local patch] 同一 BV 的不同分 P 可能共用路径，优先用提取时的原文位置。
+                positioned = getattr(parser, "extract_links_with_positions", None)
+                positions = positioned(text) if positioned else {}
+                links = list(positions) if positioned else parser.extract_links(text)
             except Exception:
                 logger.exception(f"解析器 {parser.name} 提取链接失败，已跳过")
                 continue
@@ -52,7 +55,7 @@ class LinkRouter:
                 if is_live_url(link) and not bili_live_room_id(link) and not douyin_live_ref(link):
                     logger.debug(f"提取到直播域名链接，跳过: {link}")
                     continue
-                position = text.find(link)
+                position = positions[link] if link in positions else text.find(link)
                 if position == -1:
                     # [local patch] multi-link forward: 规范化后的链接（如 B 站 BV 号补全成标准链接）
                     # 按其 ID 在原文里的位置排序，聊天记录里的顺序才和消息一致

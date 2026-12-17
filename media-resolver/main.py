@@ -26,6 +26,7 @@ from .core.constants import Config
 from .core.message_adapter.sender import MessageDeliveryError, MessageSender
 from .core.message_adapter.node_builder import (
     build_all_nodes,
+    build_forward_text_fallback,
     build_translation_nodes_for_all,
     summarize_node_counts,
 )
@@ -782,21 +783,12 @@ class VideoParserPlugin(Star):
                         multi_forward_maybe_sending = True
                         self.logger.warning(f"多链接聊天记录发送超时，可能仍在上传，不重发: {exc}")
                     else:
-                        from astrbot.api.message_components import Plain as _Plain
                         self.logger.warning(f"多链接聊天记录发送失败，去掉图片和视频后重发一次: {exc}")
                         stripped = []
                         for meta in build_result.link_metadata:
-                            nodes = [
-                                n for n in meta["link_nodes"]
-                                if type(n).__name__ not in ("Image", "Video")
-                            ]
-                            had_media = len(nodes) != len(meta["link_nodes"]) or meta.get("card_node") is not None
-                            # 卡片也可能是被拒的那张图：重发时卡片一起去掉，文字原本画在卡片里的补回文字
-                            if meta.get("card_node") is not None and not any(type(n).__name__ == "Plain" for n in nodes):
-                                if meta.get("metadata_text_node") is not None:
-                                    nodes.insert(0, meta["metadata_text_node"])
-                            if had_media:
-                                nodes.append(_Plain("（图片/视频没能发出：可能未通过QQ审核，或文件过大）"))
+                            nodes = build_forward_text_fallback(
+                                meta, processed_metadata_list[meta["metadata_index"]]
+                            )
                             stripped.append({**meta, "link_nodes": nodes, "card_node": None})
                         await self.message_sender.send_aggregated_results(
                             event,
@@ -889,6 +881,8 @@ class VideoParserPlugin(Star):
                 build_video_files = build_result.video_files if build_result else []
                 all_files = self._unique_files(
                     self._collect_metadata_files(processed_metadata_list),
+                    # [local patch] 渲染或等待回执时取消也能找到已生成的卡片。
+                    (m.get("_card_file_path") for m in metadata_list),
                     build_temp_files,
                     build_video_files,
                     card_files,

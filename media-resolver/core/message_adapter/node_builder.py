@@ -540,6 +540,21 @@ def _build_node_parts_for_link(
     return nodes, metadata_text_node
 
 
+def build_forward_text_fallback(meta: dict, metadata: Dict[str, Any]) -> List[Plain]:
+    """[local patch] 卡片被拒时按原来的可见性设置重建全文，包括直播和长文。"""
+    original = meta["link_nodes"]
+    nodes = [node for node in original if isinstance(node, Plain)]
+    had_card = meta.get("card_node") is not None
+    had_media = len(nodes) != len(original)
+    if had_card:
+        visible = _resolve_output_flag(metadata, "_enable_text_metadata", True)
+        nodes = _split_plain_node(build_text_node(metadata, enable_text_metadata=visible))
+        nodes.extend(_split_plain_node(build_hot_comments_node(metadata, visible)))
+    if had_card or had_media:
+        nodes.append(Plain("（图片/视频没能发出：可能未通过QQ审核，或文件过大）"))
+    return nodes
+
+
 def is_pure_image_gallery(nodes: List[Union[Plain, Image, Video]]) -> bool:
     """判断节点列表是否是纯图片图集
 

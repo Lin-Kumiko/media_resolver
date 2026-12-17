@@ -665,171 +665,62 @@ class BilibiliParser(BaseVideoParser):
         return False
 
     def extract_links(self, text: str) -> List[str]:
-        """从文本中提取B站链接，最大程度兼容各种格式
+        return list(self.extract_links_with_positions(text))
 
-        Args:
-            text: 输入文本
-
-        Returns:
-            B站链接列表
-        """
-        result_links_set = set()
-        seen_ids = set()
-
-        b23_pattern = r'https?://(?:[Bb]23\.tv|bili2233\.cn)/[^\s<>"\'()]+'
-        b23_links = re.findall(b23_pattern, text, re.IGNORECASE)
-        result_links_set.update(b23_links)
-
-        bilibili_domains = r"(?:www|m|mobile)\.bilibili\.com"
-
-        bv_url_pattern = (
-            rf"https?://{bilibili_domains}/video/"
-            rf'([Bb][Vv][0-9A-Za-z]{{10,}})[^\s<>"\'()]*'
+    def extract_links_with_positions(self, text: str) -> Dict[str, int]:
+        """[local patch] 以规范化链接去重，保留分 P 及首次出现的位置。"""
+        positions = {}
+        # 整个 URL 优先于裸号匹配，避免把 URL 中的 BV/AV 再当作独立的 P1，
+        # 同时保留同一条消息中紧邻其他链接的独立 BV/AV。
+        tokens = re.finditer(
+            r"""https?://[^\s<>"'()，。、；！？（）]+|\b(?:BV[0-9a-z]{10,}|av\d+)\b""",
+            text,
+            re.IGNORECASE,
         )
-        bv_url_matches = re.finditer(bv_url_pattern, text, re.IGNORECASE)
-        for match in bv_url_matches:
-            bvid = match.group(1)
-            if bvid[0:2].upper() != "BV":
-                bvid = "BV" + bvid[2:]
-            bvid_key = f"BV:{bvid}"
-            if bvid_key not in seen_ids:
-                seen_ids.add(bvid_key)
-                normalized_url = f"https://www.bilibili.com/video/{bvid}"
-                result_links_set.add(normalized_url)
-
-        av_url_pattern = (
-            rf"https?://{bilibili_domains}/video/"
-            rf'[Aa][Vv](\d+)[^\s<>"\'()]*'
-        )
-        av_url_matches = re.finditer(av_url_pattern, text, re.IGNORECASE)
-        for match in av_url_matches:
-            av_num = match.group(1)
-            av_key = f"AV:{av_num}"
-            if av_key not in seen_ids:
-                seen_ids.add(av_key)
-                av_url = f"https://www.bilibili.com/video/av{av_num}"
-                result_links_set.add(av_url)
-
-        ep_url_pattern = (
-            rf"https?://{bilibili_domains}/bangumi/play/"
-            rf'ep(\d+)[^\s<>"\'()]*'
-        )
-        ep_url_matches = re.finditer(ep_url_pattern, text, re.IGNORECASE)
-        for match in ep_url_matches:
-            ep_id = match.group(1)
-            ep_key = f"EP:{ep_id}"
-            if ep_key not in seen_ids:
-                seen_ids.add(ep_key)
-                ep_url = f"https://www.bilibili.com/bangumi/play/ep{ep_id}"
-                result_links_set.add(ep_url)
-
-        ss_url_pattern = (
-            rf"https?://{bilibili_domains}/bangumi/play/"
-            rf'ss(\d+)[^\s<>"\'()]*'
-        )
-        ss_url_matches = re.finditer(ss_url_pattern, text, re.IGNORECASE)
-        for match in ss_url_matches:
-            season_id = match.group(1)
-            ss_key = f"SS:{season_id}"
-            if ss_key not in seen_ids:
-                seen_ids.add(ss_key)
-                ss_url = f"https://www.bilibili.com/bangumi/play/ss{season_id}"
-                result_links_set.add(ss_url)
-
-        bv_standalone_pattern = r"\b[Bb][Vv][0-9A-Za-z]{10,}\b"
-        bv_standalone_matches = re.finditer(bv_standalone_pattern, text, re.IGNORECASE)
-        for match in bv_standalone_matches:
-            bvid = match.group(0)
-            if bvid[0:2].upper() != "BV":
-                bvid = "BV" + bvid[2:]
-            bvid_key = f"BV:{bvid}"
-            if bvid_key not in seen_ids:
-                start_pos = match.start()
-                context_start = max(0, start_pos - 50)
-                context_end = min(len(text), match.end() + 10)
-                context = text[context_start:context_end]
-                if (
-                    "http://" not in context.lower()
-                    and "https://" not in context.lower()
-                ):
-                    seen_ids.add(bvid_key)
-                    bv_url = f"https://www.bilibili.com/video/{bvid}"
-                    result_links_set.add(bv_url)
-
-        av_standalone_pattern = r"\b[Aa][Vv](\d+)\b"
-        av_standalone_matches = re.finditer(av_standalone_pattern, text, re.IGNORECASE)
-        for match in av_standalone_matches:
-            av_num = match.group(1)
-            av_key = f"AV:{av_num}"
-            if av_key not in seen_ids:
-                start_pos = match.start()
-                context_start = max(0, start_pos - 50)
-                context_end = min(len(text), match.end() + 10)
-                context = text[context_start:context_end]
-                if (
-                    "http://" not in context.lower()
-                    and "https://" not in context.lower()
-                ):
-                    seen_ids.add(av_key)
-                    av_url = f"https://www.bilibili.com/video/av{av_num}"
-                    result_links_set.add(av_url)
-
-        opus_pattern = (
-            r"https?://(?:www|m|mobile)\.bilibili\.com/opus/"
-            r'(\d+)[^\s<>"\'()]*'
-        )
-        opus_matches = re.finditer(opus_pattern, text, re.IGNORECASE)
-        for match in opus_matches:
-            opus_id = match.group(1)
-            opus_key = f"OPUS:{opus_id}"
-            if opus_key not in seen_ids:
-                seen_ids.add(opus_key)
-                opus_url = f"https://www.bilibili.com/opus/{opus_id}"
-                result_links_set.add(opus_url)
-
-        dynamic_pattern = (
-            rf'https?://(?:www|m|mobile)\.bilibili\.com/dynamic/'
-            rf'(\d+)[^\s<>"\'()]*'
-        )
-        dynamic_matches = re.finditer(dynamic_pattern, text, re.IGNORECASE)
-        for match in dynamic_matches:
-            dynamic_id = match.group(1)
-            dynamic_key = f"DYNAMIC:{dynamic_id}"
-            if dynamic_key not in seen_ids:
-                seen_ids.add(dynamic_key)
-                dynamic_url = f"https://m.bilibili.com/dynamic/{dynamic_id}"
-                result_links_set.add(dynamic_url)
-
-        t_bilibili_pattern = (
-            r"https?://t\.bilibili\.com/"
-            r'(\d+)[^\s<>"\'()]*'
-        )
-        t_bilibili_matches = re.finditer(t_bilibili_pattern, text, re.IGNORECASE)
-        for match in t_bilibili_matches:
-            dynamic_id = match.group(1)
-            dynamic_key = f"T:{dynamic_id}"
-            if dynamic_key not in seen_ids:
-                seen_ids.add(dynamic_key)
-                t_bilibili_url = f"https://t.bilibili.com/{dynamic_id}"
-                result_links_set.add(t_bilibili_url)
-
-        # [local patch] bili live card
-        for match in re.finditer(
-            r'https?://live\.bilibili\.com/(?:h5/|blanc/)?(\d+)', text, re.IGNORECASE
-        ):
-            live_key = f"LIVE:{match.group(1)}"
-            if live_key not in seen_ids:
-                seen_ids.add(live_key)
-                result_links_set.add(f"https://live.bilibili.com/{match.group(1)}")
-
-        result = list(result_links_set)
-        if result:
-            logger.debug(
-                f"[{self.name}] extract_links: 提取到 {len(result)} 个链接: {result[:3]}{'...' if len(result) > 3 else ''}"
-            )
-        else:
-            logger.debug(f"[{self.name}] extract_links: 未提取到链接")
-        return result
+        for match in tokens:
+            token = match.group()
+            if token.lower().startswith(("http://", "https://")):
+                try:
+                    parsed = urlparse(token)
+                    host = parsed.hostname
+                except ValueError:
+                    continue
+                if host in B23_HOSTS and parsed.path.strip("/"):
+                    positions.setdefault(token, match.start())
+                    continue
+                if host == "live.bilibili.com":
+                    room = re.match(r"/(?:h5/|blanc/)?(\d+)", parsed.path, re.I)
+                    if room:
+                        positions.setdefault(f"https://live.bilibili.com/{room[1]}", match.start())
+                    continue
+                if host == T_BILIBILI_HOST:
+                    dynamic = re.match(r"/(\d+)", parsed.path)
+                    if dynamic:
+                        positions.setdefault(f"https://t.bilibili.com/{dynamic[1]}", match.start())
+                    continue
+                if host not in {"www.bilibili.com", "m.bilibili.com", "mobile.bilibili.com"}:
+                    continue
+                other = re.match(r"/(bangumi/play/(?:ep|ss)|opus/|dynamic/)(\d+)", parsed.path, re.I)
+                if other:
+                    prefix = other[1].lower()
+                    subdomain = "m" if prefix == "dynamic/" else "www"
+                    url = f"https://{subdomain}.bilibili.com/{prefix}{other[2]}"
+                    positions.setdefault(url, match.start())
+                    continue
+                video = re.match(r"/video/(BV[0-9a-z]{10,}|av\d+)", parsed.path, re.I)
+                if not video:
+                    continue
+                ident = video[1]
+                page = self.extract_p(token)
+            else:
+                ident = token
+                page = 1
+            prefix = "BV" if ident[:2].lower() == "bv" else "av"
+            url = f"https://www.bilibili.com/video/{prefix}{ident[2:]}"
+            if page > 1:
+                url += f"?p={page}"
+            positions.setdefault(url, match.start())
+        return positions
 
     async def expand_b23(self, url: str, session: aiohttp.ClientSession) -> str:
         """展开b23短链

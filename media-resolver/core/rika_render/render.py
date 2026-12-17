@@ -21,6 +21,7 @@ import asyncio
 import math
 import re
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from typing import Any
 from ..logger import logger
 
 from .data import ParseResult, ImageContent
-from .task import PathTask
+from .task import PathTask, render_to_file
 from .utils import fmt_duration
 
 try:
@@ -96,7 +97,7 @@ _STAT_LABELS = {
 }
 
 
-# 卡片样式版本：视觉样式变化时 +1，使已缓存的旧卡片失效并重新渲染
+# 文件名摘要包含卡片样式版本。
 _CARD_STYLE_VERSION = "13-whale"
 
 # [local patch] 话题 / @提及：信息流布局里用品牌色标出
@@ -733,12 +734,8 @@ class ShareCardRenderer:
         iw, ih = img.size
         if iw <= 0 or ih <= 0:
             raise ValueError("invalid image size")
-        scale = max(box_w / iw, box_h / ih)
-        nw, nh = math.ceil(iw * scale), math.ceil(ih * scale)
-        img = img.resize((nw, nh), _LANCZOS)
-        x = (nw - box_w) // 2
-        y = (nh - box_h) // 2
-        return img.crop((x, y, x + box_w, y + box_h))
+        # [local patch] 先计算原图裁剪范围，避免长图等比例放大时产生巨幅中间图。
+        return ImageOps.fit(img, (box_w, box_h), method=_LANCZOS)
 
     @staticmethod
     def _rounded_image(image: Image.Image, radius: int) -> Image.Image:
@@ -854,10 +851,8 @@ class ShareCardRenderer:
             if existing is not None and existing.exists():
                 return existing
             out_path = self._output_path(cache_key, result)
-            if out_path.exists():
-                return out_path
             images = await self._collect_images(result)
-            return await asyncio.to_thread(self._render_sync, result, images, out_path)
+            return await render_to_file(self._render_sync, result, images, out_path=out_path)
         except Exception:
             logger.exception("解析卡片渲染失败，已回退到文本输出")
             return None
@@ -871,7 +866,8 @@ class ShareCardRenderer:
         digest = hashlib.md5(
             f"{_CARD_STYLE_VERSION}|{self.theme_name}|{self.width}|{self.layout_name}|{self.cover_full_size}|{self.show_play_button}|{payload}|{warnings_str}".encode("utf-8")
         ).hexdigest()[:16]
-        return self.cache_dir / f"card_{digest}.png"
+        # [local patch] 卡片随发送完成即清理，并发解析同一链接不可共用文件。
+        return self.cache_dir / f"card_{digest}_{uuid.uuid4().hex}.png"
 
     async def _collect_images(self, result: ParseResult) -> dict[str, Any]:
         """并发获取头像 / 视频封面 / 图集图片的本地路径。"""

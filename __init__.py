@@ -37,12 +37,14 @@ VideoParserPlugin = importlib.import_module(".media-resolver.main", __name__).Vi
 driver = get_driver()
 _plugin = None
 _tasks: set[asyncio.Task] = set()
+_stopping = False
 _prune_task: asyncio.Task | None = None  # [local patch] media registry
 
 
 @driver.on_startup
 async def _start() -> None:
-    global _plugin, _prune_task
+    global _plugin, _prune_task, _stopping
+    _stopping = False
     # 初始化失败只停用解析，不影响 NoneBot 其他插件（GsCore 等）
     try:
         _plugin = VideoParserPlugin(
@@ -61,10 +63,20 @@ async def _start() -> None:
 
 @driver.on_shutdown
 async def _stop() -> None:
-    if _prune_task is not None:  # [local patch] media registry
-        _prune_task.cancel()
+    global _plugin, _prune_task, _stopping
+    # [local patch] 先停止接单并等待各解析流程的 finally，再关闭下载器。
+    _stopping = True
+    pending = list(_tasks)
+    if _prune_task is not None:
+        pending.append(_prune_task)
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    _prune_task = None
     if _plugin is not None:
         await _plugin.terminate()
+        _plugin = None
 
 
 async def _parse(bot: Bot, event: MessageEvent) -> None:
@@ -82,7 +94,7 @@ matcher = on_message(priority=10, block=False)
 
 @matcher.handle()
 async def _(bot: Bot, event: MessageEvent) -> None:
-    if _plugin is None:
+    if _stopping or _plugin is None:
         return
     # 下载和发送可能持续数十秒，放到后台，避免阻塞后续优先级的插件
     task = asyncio.create_task(_parse(bot, event))

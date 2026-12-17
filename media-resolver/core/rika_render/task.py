@@ -8,6 +8,21 @@ from typing import Any
 from ..logger import logger
 
 
+async def render_to_file(draw: Callable, *args: Any, out_path: Path) -> Path:
+    """[local patch] 线程退出前保留输入图片，取消或写入失败时移除不完整的卡片。"""
+    worker = asyncio.create_task(asyncio.to_thread(draw, *args, out_path))
+    try:
+        return await asyncio.shield(worker)
+    except BaseException:
+        # 取消协程不会中断 Pillow 的同步写入。
+        await asyncio.gather(worker, return_exceptions=True)
+        try:
+            out_path.unlink(missing_ok=True)
+        except OSError as exc:
+            logger.warning(f"卡片清理失败: {exc}")
+        raise
+
+
 class PathTask:
     __slots__ = ("_path", "_task")
 

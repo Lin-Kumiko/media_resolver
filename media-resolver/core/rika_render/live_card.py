@@ -15,9 +15,8 @@ _live_card 可选字段（缺省为 B 站样式）：
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import math
-import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -25,6 +24,7 @@ from typing import Any, Dict, Optional
 from ..logger import logger
 from .data import ParseResult, Platform
 from .downloader import download_first_to_cache
+from .task import render_to_file
 from .render import (
     BRAND_ACCENT,
     PLATFORM_COLORS,
@@ -38,8 +38,6 @@ from .render import (
     Image,
     ImageDraw,
 )
-
-LIVE_STYLE_VERSION = "live-3"
 
 # live_status -> (徽章文字, 徽章颜色)
 _STATUS = {
@@ -377,7 +375,7 @@ async def render_live_card(
 
         async def grab(stream_url: str) -> tuple[str, Optional[Path]]:
             """从直播流截一帧（抖音没有现成的关键帧图）。"""
-            out = save_path / f"live_frame_{hashlib.md5(stream_url.encode()).hexdigest()[:12]}.jpg"
+            out = save_path / f"live_frame_{uuid.uuid4().hex}.jpg"
             downloaded.append(out)
             try:
                 proc = await asyncio.create_subprocess_exec(
@@ -388,10 +386,16 @@ async def render_live_card(
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=15)
                 except asyncio.TimeoutError:
-                    proc.kill()
-                    await proc.wait()
                     return "keyframe", None
-                if out.is_file() and out.stat().st_size > 0:
+                finally:
+                    # [local patch] 超时及取消都要先等 ffmpeg 退出，避免清理后又写回文件。
+                    if proc.returncode is None:
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            pass
+                        await proc.wait()
+                if proc.returncode == 0 and out.is_file() and out.stat().st_size > 0:
                     return "keyframe", out
             except Exception as e:
                 logger.debug(f"直播卡片截帧失败: {e}")
@@ -409,13 +413,8 @@ async def render_live_card(
         )
         images = dict(pairs)
         url = str(metadata.get("url") or "")
-        # 数据按分钟变化，不长期复用缓存
-        digest = hashlib.md5(
-            f"{LIVE_STYLE_VERSION}|{renderer.theme_name}|{renderer.width}|{url}|"
-            f"{int(time.time() // 60)}".encode("utf-8")
-        ).hexdigest()[:16]
-        out_path = save_path / f"card_live_{digest}.png"
-        return await asyncio.to_thread(renderer.render_live, live, images, url, out_path)
+        out_path = save_path / f"card_live_{uuid.uuid4().hex}.png"
+        return await render_to_file(renderer.render_live, live, images, url, out_path=out_path)
     except Exception:
         logger.exception(f"直播卡片渲染失败: {metadata.get('url', '')}")
         return None

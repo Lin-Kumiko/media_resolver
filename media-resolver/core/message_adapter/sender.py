@@ -125,6 +125,7 @@ class MessageSender:
                 )
             except asyncio.CancelledError:
                 send_task.cancel()
+                await asyncio.gather(send_task, return_exceptions=True)
                 raise
             if not done:
                 metadata["_card_sent_separately"] = True
@@ -140,7 +141,10 @@ class MessageSender:
                 )
                 continue
 
-            error = None if send_task.cancelled() else send_task.exception()
+            if send_task.cancelled():
+                metadata["_card_sent_separately"] = False
+                continue
+            error = send_task.exception()
             if error is None:
                 metadata["_card_sent_separately"] = True
             elif self._is_send_ack_timeout(error):
