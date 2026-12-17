@@ -219,3 +219,108 @@ class MediaFlowTests(unittest.IsolatedAsyncioTestCase):
             path = await downloader._download_one(*args)
             self.assertEqual(path.read_bytes(), payload)
             self.assertEqual(request.await_count, 3)
+
+    async def test_card_sessions_are_exclusive_isolated_and_bounded(self):
+        pool = downloader.CardResources()
+        self.addAsyncCleanup(pool.close)
+        headers = {"Cookie": "id=1", "Referer": "https://example.org/"}
+        async with pool.session(None, headers) as first:
+            first.cookie_jar.update_cookies({"demo": "stub"})
+            self.assertEqual(len(first.cookie_jar), 1)
+        async with pool.session(None, headers) as second:
+            self.assertIs(first, second)
+            self.assertFalse(len(second.cookie_jar))
+            async with pool.session(None, headers) as concurrent:
+                self.assertIsNot(first, concurrent)
+        async with pool.session("http://proxy.example.org", headers) as proxied:
+            self.assertNotIn(proxied, (first, concurrent))
+        sessions = [first, concurrent, proxied]
+        for i in range(2, 10):
+            async with pool.session(None, dict(headers, Cookie=f"id={i}")) as session:
+                self.assertNotIn(session, sessions)
+                sessions.append(session)
+        self.assertEqual(sum(not s.closed for s in sessions), 6)
+        await pool.close()
+        self.assertTrue(all(s.closed for s in sessions))
+
+    async def test_render_limit_is_shared_between_messages(self):
+        plugin = main.VideoParserPlugin.__new__(main.VideoParserPlugin)
+        plugin._card_resources = None
+        plugin.config_manager = MagicMock()
+        card = importlib.import_module("media-resolver.core.render")
+        active = peak = 0
+        contexts = []
+
+        async def fake(md, **opts):
+            nonlocal active, peak
+            active += 1
+            peak = max(peak, active)
+            contexts.append(downloader._current.get())
+            await asyncio.sleep(0)
+            active -= 1
+            return self.directory / "sample.png"
+
+        groups = [[{} for _ in range(3)] for _ in range(2)]
+        with patch.object(card, "render_card", new=fake):
+            await asyncio.gather(*(plugin._render_cards(group) for group in groups))
+        self.assertEqual(peak, 2)
+        self.assertEqual(contexts, [plugin._card_resources] * 6)
+        self.assertTrue(all(md.get("_card_file_path") for group in groups for md in group))
+        self.assertIsNone(downloader._current.get())
+        await plugin._card_resources.close()
+
+    async def test_cancel_stream_discards_partial_file(self):
+        started = asyncio.Event()
+
+        async def chunks(size):
+            for _ in range(9):
+                yield b"A" * size
+            started.set()
+            await asyncio.Future()
+
+        response = MagicMock(status=200, content_length=None)
+        response.__aenter__.return_value = response
+        response.content.iter_chunked = chunks
+        with patch.object(downloader, "safe_request", return_value=response):
+            task = asyncio.create_task(downloader._download_one(
+                "https://example.org/image", self.directory, {},
+            ))
+            await asyncio.wait_for(started.wait(), 3)
+            partial, = self.directory.iterdir()
+            self.assertGreater(partial.stat().st_size, 0)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertFalse(list(self.directory.iterdir()))
+
+    async def test_cancel_waits_for_outstanding_image_validation(self):
+        started = asyncio.Event()
+        resume = threading.Event()
+        loop = asyncio.get_running_loop()
+
+        def verify(path):
+            with path.open("rb"):
+                loop.call_soon_threadsafe(started.set)
+                resume.wait(3)
+
+        async def chunks(size):
+            yield b"fake image"
+
+        response = MagicMock(status=200, content_length=None)
+        response.__aenter__.return_value = response
+        response.content.iter_chunked = chunks
+        with patch.object(downloader, "safe_request", return_value=response), \
+                patch.object(downloader, "_verify", new=verify):
+            task = asyncio.create_task(downloader._download_one(
+                "https://example.org/image", self.directory, {},
+            ))
+            try:
+                await asyncio.wait_for(started.wait(), 3)
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+            finally:
+                resume.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertFalse(list(self.directory.iterdir()))

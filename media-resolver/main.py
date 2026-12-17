@@ -79,6 +79,7 @@ class VideoParserPlugin(Star):
         self._cleanup_tasks: set[asyncio.Task] = set()
         self._expired_cleanup_task: Optional[asyncio.Task] = None
         self._active_media_flows = 0
+        self._card_resources = None
         self._cache_cleanup_lock = asyncio.Lock()
         rate_limit = cfg.parse_rate_limit
         self.parse_record_manager = ParseRecordManager(
@@ -105,6 +106,8 @@ class VideoParserPlugin(Star):
         await self._shutdown_delayed_cleanups()
         await self.admin_cookie_assist.shutdown()
         await self.download_manager.shutdown()
+        if self._card_resources is not None:
+            await self._card_resources.close()
 
     # ── 内部辅助 ────────────────────────────────────────
 
@@ -429,9 +432,13 @@ class VideoParserPlugin(Star):
 
         try:
             from .core.render import render_card
+            from .core.rika_render.downloader import CardResources
         except Exception as e:
             self.logger.warning(f"卡片渲染模块不可用，已回退纯文本: {e}")
             return
+
+        if self._card_resources is None:
+            self._card_resources = CardResources()
 
         async def render_one(metadata: Dict[str, Any]) -> None:
             if (
@@ -440,6 +447,11 @@ class VideoParserPlugin(Star):
                 metadata.get("_skip_card")  # [local patch] skip card: 解析器要求只发文字
             ):
                 return
+            # [local patch] 多条消息共享限额，包括直播截帧和卡片素材下载。
+            async with self._card_resources.render_slot():
+                await draw(metadata)
+
+        async def draw(metadata: Dict[str, Any]) -> None:
             path = None
             if metadata.get("_live_card"):  # [local patch] bili live card
                 from .core.rika_render.live_card import render_live_card

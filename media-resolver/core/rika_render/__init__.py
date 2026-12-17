@@ -71,27 +71,21 @@ async def render_card_rika(
         logger.warning(f"rika 卡片渲染失败: {metadata.get('url', '')}, 错误: {e}")
         return None
     finally:
-        _discard_temp_downloads(temp_tasks)
+        await _discard_temp_downloads(temp_tasks)
 
 
-def _discard_temp_downloads(temp_tasks: list) -> None:
-    """[local patch] rika temp cleanup: 删除渲染用的头像/封面临时下载。
-
-    卡片已画好（或放弃渲染）后这些文件不再使用；仍在下载的直接取消
-    （下载协程写文件前没有 await，取消后不会再落盘）。
-    """
-    for path_task in temp_tasks:
-        task = getattr(path_task, "_task", None)
-        if task is None:
-            continue
-        if not task.done():
-            task.cancel()
-            continue
-        if task.cancelled():
-            continue
-        if task.exception() is not None:
+async def _discard_temp_downloads(temp_tasks: list) -> None:
+    """[local patch] 等待未完成的素材下载清理完文件后，再归还渲染名额。"""
+    tasks = [path_task._task for path_task in temp_tasks]
+    pending = [task for task in tasks if not task.done()]
+    for task in pending:
+        task.cancel()
+    if pending:
+        await asyncio.gather(*pending, return_exceptions=True)
+    for task in tasks:
+        if task.cancelled() or task.exception() is not None:
             continue
         try:
-            Path(task.result()).unlink(missing_ok=True)
-        except Exception as e:
-            logger.debug(f"rika 临时文件删除失败: {e}")
+            task.result().unlink(missing_ok=True)
+        except OSError as exc:
+            logger.debug(f"rika 临时文件删除失败: {exc}")
